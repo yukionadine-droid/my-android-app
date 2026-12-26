@@ -49,6 +49,8 @@ private data class Stats(
 @Composable
 fun AppRoot() {
     var tab by remember { mutableIntStateOf(0) }
+    val appContext = LocalContext.current.applicationContext
+    remember { CommandLog.init(appContext) }
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Accent, onPrimary = Night, secondary = Accent,
@@ -57,7 +59,11 @@ fun AppRoot() {
         )
     ) {
     Box(Modifier.fillMaxSize().aurora()) {
-        if (tab == 0) Dashboard() else MagicTunerScreen()
+        when (tab) {
+            0 -> Dashboard()
+            1 -> MagicTunerScreen()
+            else -> HistoryScreen()
+        }
         Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
                 .shadow(20.dp, RoundedCornerShape(50))
@@ -67,13 +73,13 @@ fun AppRoot() {
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("Home", "Games").forEachIndexed { i, label ->
+            listOf("Home", "Games", "History").forEachIndexed { i, label ->
                 Text(
                     label,
                     Modifier.clip(RoundedCornerShape(50))
                         .background(if (tab == i) Accent.copy(alpha = 0.18f) else Color.Transparent)
                         .clickable { tab = i }
-                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
                     color = if (tab == i) Accent else Muted,
                     fontWeight = FontWeight.Bold
                 )
