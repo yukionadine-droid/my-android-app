@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#09072e"/>
+      <stop offset=".55" stop-color="#21105a"/>
+      <stop offset="1" stop-color="#160a44"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff47a"/>
+      <stop offset=".45" stop-color="#ffb000"/>
+      <stop offset="1" stop-color="#9d2cc9"/>
+    </linearGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".52" stop-color="#e5dfff"/>
+      <stop offset="1" stop-color="#b491ff"/>
+    </linearGradient>
+    <linearGradient id="dial" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff5bd9"/>
+      <stop offset=".25" stop-color="#ffca2d"/>
+      <stop offset=".48" stop-color="#61ef82"/>
+      <stop offset=".75" stop-color="#50dfff"/>
+      <stop offset="1" stop-color="#9b4cff"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="220" fill="url(#bg)"/>
+  <circle cx="512" cy="512" r="465" fill="none" stroke="#a34fff" stroke-width="10" opacity=".42"/>
+  <circle cx="512" cy="512" r="420" fill="none" stroke="#4be9ff" stroke-width="5" opacity=".18"/>
+
+  <!-- subtle star field -->
+  <g fill="#fff" opacity=".9">
+    <path d="M130 235l9 21 22 9-22 9-9 22-9-22-22-9 22-9z"/>
+    <path d="M855 270l12 27 28 12-28 12-12 28-12-28-28-12 28-12z"/>
+    <path d="M800 690l8 19 20 8-20 8-8 20-8-20-20-8 20-8z"/>
+  </g>
+
+  <!-- wizard hat -->
+  <path d="M322 395 C355 300 418 180 530 86 C537 188 579 260 710 345 C603 327 475 348 322 395z" fill="#24104f" stroke="#cc55ff" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M530 86 C510 172 527 227 582 262 C522 262 468 254 421 247 C470 178 497 125 530 86z" fill="url(#gold)" opacity=".95"/>
+  <path d="M322 395 C394 342 495 326 710 345 C637 388 527 412 322 395z" fill="#1a0b3d" stroke="#ffcb36" stroke-width="22"/>
+  <path d="M352 374 C480 338 590 336 678 353" fill="none" stroke="#9f67ff" stroke-width="20" filter="url(#glow)"/>
+  <g fill="#ffb51b">
+    <path d="M492 206l10 24 25 10-25 10-10 25-10-25-25-10 25-10z"/>
+    <circle cx="612" cy="152" r="10"/><circle cx="626" cy="206" r="7"/>
+  </g>
+
+  <!-- tuner dial -->
+  <path d="M168 494 A344 344 0 0 1 856 494" fill="none" stroke="#160c35" stroke-width="112"/>
+  <path d="M168 494 A344 344 0 0 1 856 494" fill="none" stroke="url(#dial)" stroke-width="74" filter="url(#glow)"/>
+  <g stroke="#fff" stroke-width="8" opacity=".75">
+    <path d="M222 472l-29-45"/><path d="M278 413l-15-54"/><path d="M352 375l-4-57"/>
+    <path d="M512 350v-61"/><path d="M672 375l4-57"/><path d="M746 413l15-54"/><path d="M802 472l29-45"/>
+  </g>
+  <circle cx="512" cy="497" r="54" fill="#1a0b46" stroke="#6e43cf" stroke-width="12"/>
+  <path d="M512 444l23 105-23 29-23-29z" fill="#c9baff" stroke="#fff" stroke-width="8"/>
+  <circle cx="512" cy="508" r="22" fill="#ffec8a" filter="url(#glow)"/>
+
+  <!-- orbiting neon ring -->
+  <path d="M140 675 C314 745 657 747 846 628 C930 575 929 484 837 505 C957 402 1034 469 925 562 C809 661 562 730 310 683 C157 655 112 708 140 675z"
+        fill="none" stroke="#b45cff" stroke-width="38" stroke-linecap="round" filter="url(#glow)" opacity=".96"/>
+
+  <!-- Magic M -->
+  <path d="M230 740 L282 520 L420 520 L512 665 L604 520 L742 520 L794 740 L676 740 L658 626 L528 766 L394 665 L356 740z"
+        fill="url(#letter)" stroke="#fff" stroke-width="18" stroke-linejoin="round" filter="url(#glow)"/>
+  <path d="M394 665 L512 608 L658 626" fill="none" stroke="#ff55d4" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- music note -->
+  <g fill="#fff" filter="url(#glow)">
+    <ellipse cx="805" cy="723" rx="36" ry="24" transform="rotate(-18 805 723)"/>
+    <rect x="833" y="610" width="29" height="108" rx="8" transform="rotate(-4 833 610)"/>
+    <path d="M833 610l105-29v94l-29 8v-65l-76 21z"/>
+  </g>
+
+  <text x="512" y="842" text-anchor="middle" fill="#fff" font-family="DejaVu Sans, sans-serif" font-weight="900" font-size="70" letter-spacing="3" stroke="#4e16a5" stroke-width="4" paint-order="stroke">MAGIC TUNER</text>
+  <text x="512" y="894" text-anchor="middle" fill="#b75dff" font-family="DejaVu Sans, sans-serif" font-weight="700" font-size="27" letter-spacing="14">PERFORMANCE</text>
+</svg>
