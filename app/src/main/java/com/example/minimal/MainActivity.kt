@@ -1,5 +1,6 @@
 package com.example.minimal
 
+import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -14,7 +15,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,14 +27,114 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 data class AppItem(val name: String, val pkg: String, val icon: ImageBitmap)
+
+data class Profile(val mode: String = "Performance", val scale: Float = 0.85f, val fps: Int = 60)
+
+data class ShellResult(val command: String, val code: Int, val out: String, val err: String) {
+    // cmd game can print an error and still exit with 0, so the output is checked too
+    val ok: Boolean
+        get() = code == 0 && listOf("error", "exception", "invalid", "not supported", "unknown", "failed")
+            .none { (out + err).contains(it, ignoreCase = true) }
+
+    fun report(): String = buildString {
+        append("$ su -c \"$command\"\nexit: $code")
+        if (out.isNotBlank()) append("\nstdout: ${out.trim()}")
+        if (err.isNotBlank()) append("\nstderr: ${err.trim()}")
+    }
+}
+
+// Blocking: call only from Dispatchers.IO
+object RootShell {
+    fun run(command: String, timeoutMs: Long = 30_000): ShellResult = try {
+        val process = ProcessBuilder("su", "-c", command).start()
+        process.outputStream.close()
+        val out = StringBuffer()
+        val err = StringBuffer()
+        val outReader = thread(isDaemon = true) {
+            runCatching { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
+        }
+        val errReader = thread(isDaemon = true) {
+            runCatching { process.errorStream.bufferedReader().forEachLine { err.appendLine(it) } }
+        }
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var code: Int? = null
+        while (code == null && System.currentTimeMillis() < deadline) {
+            code = try {
+                process.exitValue()
+            } catch (e: IllegalThreadStateException) {
+                Thread.sleep(50)
+                null
+            }
+        }
+        if (code == null) {
+            process.destroy()
+            err.appendLine("Timed out after ${timeoutMs / 1000}s")
+        }
+        outReader.join(1000)
+        errReader.join(1000)
+        ShellResult(command, code ?: -1, out.toString(), err.toString())
+    } catch (e: Exception) {
+        ShellResult(command, -1, "", e.message ?: e.toString())
+    }
+
+    fun isRooted(): Boolean {
+        val result = run("id")
+        return result.code == 0 && result.out.contains("uid=0")
+    }
+}
+
+class ProfileStore(context: Context) {
+    private val prefs = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
+
+    fun tunedPackages(): Set<String> =
+        prefs.all.keys.filter { it.endsWith("/mode") }.map { it.removeSuffix("/mode") }.toSet()
+
+    fun load(pkg: String) = Profile(
+        prefs.getString("$pkg/mode", null) ?: "Performance",
+        prefs.getFloat("$pkg/scale", 0.85f),
+        prefs.getInt("$pkg/fps", 60)
+    )
+
+    fun save(pkg: String, p: Profile) {
+        prefs.edit()
+            .putString("$pkg/mode", p.mode)
+            .putFloat("$pkg/scale", p.scale)
+            .putInt("$pkg/fps", p.fps)
+            .apply()
+    }
+
+    fun remove(pkg: String) {
+        prefs.edit().remove("$pkg/mode").remove("$pkg/scale").remove("$pkg/fps").apply()
+    }
+}
+
+// Android accepts downscale ratios up to 0.9; 100% is sent as "disable"
+private val SCALES = listOf(0.5f, 0.55f, 0.6f, 0.65f, 0.7f, 0.75f, 0.8f, 0.85f, 0.9f, 1.0f)
+
+private fun commandsFor(pkg: String, p: Profile): List<String> {
+    val (modeName, modeNumber) = when (p.mode) {
+        "Performance" -> "performance" to 2
+        "Battery" -> "battery" to 3
+        else -> "standard" to 1
+    }
+    val downscale = if (p.scale >= 1f) "disable" else p.scale.toString()
+    return listOf(
+        "cmd game mode $modeName $pkg",
+        "cmd game set --mode $modeNumber --downscale $downscale --fps ${p.fps} $pkg"
+    )
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,15 +161,41 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MagicTunerScreen() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { ProfileStore(ctx.applicationContext) }
     var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<AppItem?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var rooted by remember { mutableStateOf<Boolean?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var tuned by remember { mutableStateOf(store.tunedPackages()) }
 
+    LaunchedEffect(Unit) {
+        rooted = withContext(Dispatchers.IO) { RootShell.isRooted() }
+    }
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { getApps(ctx.packageManager) }
         loading = false
+    }
+
+    fun execute(app: AppItem, commands: List<String>, onSuccess: () -> Unit) {
+        if (busy) return
+        busy = true
+        picked = null
+        status = "Running for ${app.name}..."
+        scope.launch {
+            val results = withContext(Dispatchers.IO) { commands.map { RootShell.run(it) } }
+            val ok = results.all { it.ok }
+            if (ok) {
+                onSuccess()
+                tuned = store.tunedPackages()
+            }
+            val title = if (ok) "Success" else "Failed (profile not updated)"
+            status = "$title: ${app.name}\n\n" + results.joinToString("\n\n") { it.report() }
+            busy = false
+        }
     }
 
     val shown = remember(apps, query) {
@@ -75,29 +204,52 @@ fun MagicTunerScreen() {
     }
 
     Scaffold(topBar = {
-        Column(Modifier.padding(16.dp)) {
-            Text("Magic Tuner", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+        Column(Modifier.statusBarsPadding().padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Magic Tuner",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                RootBadge(rooted)
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
                 placeholder = { Text("Search game or package...") },
                 shape = RoundedCornerShape(12.dp)
             )
             status?.let {
                 Spacer(Modifier.height(8.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
-                    Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        it,
+                        Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                 }
             }
         }
     }) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
             if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center))
-            else LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            else LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(shown, key = { it.pkg }) { app ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { picked = app },
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) { picked = app },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -108,6 +260,10 @@ fun MagicTunerScreen() {
                                 Text(app.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(app.pkg, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            if (app.pkg in tuned) {
+                                Spacer(Modifier.width(8.dp))
+                                Pill("Active", Color(0xFF00E5FF))
+                            }
                         }
                     }
                 }
@@ -116,12 +272,19 @@ fun MagicTunerScreen() {
     }
 
     picked?.let { app ->
-        var mode by remember { mutableStateOf("Performance") }
-        var scale by remember { mutableFloatStateOf(0.85f) }
-        var fps by remember { mutableIntStateOf(60) }
+        val saved = remember(app.pkg) { store.load(app.pkg) }
+        var mode by remember(app.pkg) { mutableStateOf(saved.mode) }
+        var scale by remember(app.pkg) { mutableFloatStateOf(saved.scale) }
+        var fps by remember(app.pkg) { mutableIntStateOf(saved.fps) }
 
-        ModalBottomSheet(onDismissRequest = { picked = null }, containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ModalBottomSheet(
+            onDismissRequest = { picked = null },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Text(app.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Mode", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,23 +293,60 @@ fun MagicTunerScreen() {
                     }
                 }
                 Text("Downscale: ${(scale * 100).roundToInt()}%", fontWeight = FontWeight.SemiBold)
-                Slider(value = scale, onValueChange = { scale = (it * 20).roundToInt() / 20f }, valueRange = 0.5f..1.0f, steps = 9)
+                Slider(
+                    value = SCALES.indexOf(scale).coerceAtLeast(0).toFloat(),
+                    onValueChange = { scale = SCALES[it.roundToInt()] },
+                    valueRange = 0f..SCALES.lastIndex.toFloat(),
+                    steps = SCALES.size - 2
+                )
                 Text("Target FPS", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(30, 60, 90, 120).forEach { f ->
-                        FilterChip(selected = fps == f, onClick = { fps = f }, label = { Text("$f FPS") })
+                        FilterChip(selected = fps == f, onClick = { fps = f }, label = { Text("$f") })
                     }
                 }
                 Button(
                     onClick = {
-                        status = "Ready: ${app.name} -> $mode | ${(scale * 100).roundToInt()}% | ${fps}FPS"
-                        picked = null
+                        val profile = Profile(mode, scale, fps)
+                        execute(app, commandsFor(app.pkg, profile)) { store.save(app.pkg, profile) }
                     },
-                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
-                ) { Text("Save & Preview Profile") }
+                    enabled = rooted == true && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Apply Profile") }
+                OutlinedButton(
+                    onClick = {
+                        execute(app, listOf("cmd game reset ${app.pkg}")) { store.remove(app.pkg) }
+                    },
+                    enabled = rooted == true && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Reset to Default") }
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun RootBadge(rooted: Boolean?) {
+    when (rooted) {
+        null -> Pill("Root: Checking", Color.Gray)
+        true -> Pill("Root: Granted", Color(0xFF00E676))
+        false -> Pill("Root: Denied / Not Found", Color(0xFFFFAB00))
+    }
+}
+
+@Composable
+private fun Pill(text: String, color: Color) {
+    Surface(color = color.copy(alpha = 0.15f), shape = RoundedCornerShape(50)) {
+        Text(
+            text,
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -158,7 +358,13 @@ private fun getApps(pm: PackageManager): List<AppItem> =
 
 private fun toBitmap(d: Drawable): ImageBitmap {
     if (d is BitmapDrawable && d.bitmap != null) return d.bitmap.asImageBitmap()
-    val b = Bitmap.createBitmap(d.intrinsicWidth.coerceAtLeast(1), d.intrinsicHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-    val c = Canvas(b); d.setBounds(0, 0, c.width, c.height); d.draw(c)
+    val b = Bitmap.createBitmap(
+        d.intrinsicWidth.coerceAtLeast(1),
+        d.intrinsicHeight.coerceAtLeast(1),
+        Bitmap.Config.ARGB_8888
+    )
+    val c = Canvas(b)
+    d.setBounds(0, 0, c.width, c.height)
+    d.draw(c)
     return b.asImageBitmap()
 }
