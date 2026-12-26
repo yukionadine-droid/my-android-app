@@ -43,10 +43,16 @@ private fun battery(context: Context): Pair<Int, Float> {
     return level * 100 / scale.coerceAtLeast(1) to temp
 }
 
-// Screen frame counter; not every phone answers, then FPS shows as --
-private fun frameCount(method: String): Long? {
-    val out = RootShell.run("service call SurfaceFlinger 1013", method, 2000).out
-    return Regex("Parcel\\(([0-9a-fA-F]{8})").find(out)?.groupValues?.get(1)?.toLong(16)?.takeIf { it > 0 }
+// The app in front, read from the activity manager
+private fun foreground(method: String): String? {
+    val out = RootShell.run("dumpsys activity activities | grep -m1 mResumedActivity", method, 3000).out
+    return Regex("\\s([a-zA-Z][\\w.]*)/").find(out)?.groupValues?.get(1)
+}
+
+// Frames the app has drawn since it started (HWUI apps report this)
+private fun totalFrames(method: String, pkg: String): Long? {
+    val out = RootShell.run("dumpsys gfxinfo $pkg | grep -m1 'Total frames rendered'", method, 3000).out
+    return Regex("(\\d+)").find(out)?.groupValues?.get(1)?.toLong()
 }
 
 class OverlayService : Service() {
@@ -111,18 +117,28 @@ class OverlayService : Service() {
         val method = SettingsStore(this).load().method
         val activity = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         scope.launch {
+            var pkg: String? = null
+            var lastPkg: String? = null
             var last: Long? = null
             var lastTime = 0L
+            var tick = 0
             while (isActive) {
-                val count = if (method == "Normal") null else withContext(Dispatchers.IO) { frameCount(method) }
+                if (method != "Normal" && tick % 3 == 0) {
+                    pkg = withContext(Dispatchers.IO) { foreground(method) }
+                }
+                val p = pkg
                 val now = SystemClock.elapsedRealtime()
+                val frames = if (method == "Normal" || p == null) null
+                    else withContext(Dispatchers.IO) { totalFrames(method, p) }
+                if (p != lastPkg) { last = null; lastPkg = p }
                 val previous = last
-                val fps = if (count != null && previous != null && now > lastTime)
-                    ((count - previous) * 1000f / (now - lastTime)).roundToInt().toString() else "--"
-                last = count
+                val fps = if (frames != null && previous != null && frames >= previous && now > lastTime)
+                    ((frames - previous) * 1000f / (now - lastTime)).roundToInt().toString() else "--"
+                last = frames
                 lastTime = now
                 val memory = ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }
                 text.text = "FPS $fps  |  ${battery(this@OverlayService).second}°C  |  RAM ${100 - memory.availMem * 100 / memory.totalMem}%"
+                tick++
                 delay(1000)
             }
         }
