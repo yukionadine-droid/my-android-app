@@ -13,6 +13,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -174,7 +175,7 @@ class ProfileStore(context: Context) {
 }
 
 // Android accepts downscale ratios up to 0.9; 100% is sent as "disable"
-private val SCALES = listOf(0.5f, 0.55f, 0.6f, 0.65f, 0.7f, 0.75f, 0.8f, 0.85f, 0.9f, 1.0f)
+private val SCALES = listOf(0.3f, 0.35f, 0.4f, 0.45f, 0.5f, 0.55f, 0.6f, 0.65f, 0.7f, 0.75f, 0.8f, 0.85f, 0.9f, 1.0f)
 
 private fun commandsFor(pkg: String, p: Profile): List<String> {
     val (modeName, modeNumber) = when (p.mode) {
@@ -202,8 +203,10 @@ class MainActivity : ComponentActivity() {
                     surfaceVariant = Color(0xFF222736)
                 )
             ) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(Modifier.fillMaxSize().background(GlassBackground)) {
+                    CompositionLocalProvider(LocalContentColor provides Color.White) {
                     MagicTunerScreen()
+                    }
                 }
             }
         }
@@ -227,6 +230,7 @@ fun MagicTunerScreen() {
     val settingsStore = remember { SettingsStore(ctx.applicationContext) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
     var showSettings by remember { mutableStateOf(false) }
+    var showBoost by remember { mutableStateOf(false) }
     var recheck by remember { mutableIntStateOf(0) }
 
     fun update(new: Settings) {
@@ -282,7 +286,7 @@ fun MagicTunerScreen() {
         }
     }
 
-    Scaffold(topBar = {
+    Scaffold(containerColor = Color.Transparent, topBar = {
         Column(Modifier.statusBarsPadding().padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -292,6 +296,7 @@ fun MagicTunerScreen() {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.secondary
                 )
+                TextButton(onClick = { showBoost = true }) { Text("Boost") }
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
             }
             RootBadge(settings.method, rooted)
@@ -329,9 +334,9 @@ fun MagicTunerScreen() {
             ) {
                 items(shown, key = { it.pkg }) { app ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) { picked = app },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = RoundedCornerShape(14.dp)
+                        modifier = Modifier.fillMaxWidth().glass().clickable(enabled = !busy) { picked = app },
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = Color.White),
+                        shape = GlassShape
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Image(app.icon, app.name, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)))
@@ -346,6 +351,28 @@ fun MagicTunerScreen() {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showBoost) {
+        BoostSheet(settings.method, rooted == true, busy, onDismiss = { showBoost = false }) { title, commands ->
+            showBoost = false
+            if (settings.method == "Normal") {
+                val text = commands.joinToString("\n") { "adb shell $it" }
+                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("commands", text))
+                status = "Copied, run from a PC:\n$text"
+            } else {
+                busy = true
+                status = "Running $title..."
+                val method = settings.method
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) { commands.map { RootShell.run(it, method) } }
+                    val head = if (results.all { it.ok }) "Success" else "Failed or partly applied"
+                    status = "$head: $title\n\n" + results.joinToString("\n\n") { it.report() }
+                    busy = false
                 }
             }
         }
@@ -444,6 +471,16 @@ fun MagicTunerScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("Reset to Default") }
+                Text("OpenGL driver for this game", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("ANGLE (Vulkan)" to "angle", "System default" to "default").forEach { (label, driver) ->
+                        AssistChip(
+                            enabled = (settings.method == "Normal" || rooted == true) && !busy,
+                            onClick = { execute(app, angleCommands(app.pkg, driver)) {} },
+                            label = { Text(label) }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
             }
         }
