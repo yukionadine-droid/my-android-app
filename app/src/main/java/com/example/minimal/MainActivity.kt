@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 Box(Modifier.fillMaxSize().background(GlassBackground)) {
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
-                    MagicTunerScreen()
+                    AppRoot()
                     }
                 }
             }
@@ -329,7 +329,7 @@ fun MagicTunerScreen() {
         Box(Modifier.fillMaxSize().padding(pad)) {
             if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center))
             else LazyColumn(
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 120.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(shown, key = { it.pkg }) { app ->
