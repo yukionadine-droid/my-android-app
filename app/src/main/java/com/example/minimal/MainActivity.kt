@@ -1,5 +1,7 @@
 package com.example.minimal
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -31,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,8 +59,9 @@ data class ShellResult(val command: String, val code: Int, val out: String, val 
 
 // Blocking: call only from Dispatchers.IO
 object RootShell {
-    fun run(command: String, timeoutMs: Long = 30_000): ShellResult = try {
-        val process = ProcessBuilder("su", "-c", command).start()
+    fun run(command: String, method: String = "Root", timeoutMs: Long = 30_000): ShellResult = try {
+        val process: Process = if (method == "Shizuku") shizukuProcess(command)
+            else ProcessBuilder("su", "-c", command).start()
         process.outputStream.close()
         val out = StringBuffer()
         val err = StringBuffer()
@@ -68,19 +72,12 @@ object RootShell {
             runCatching { process.errorStream.bufferedReader().forEachLine { err.appendLine(it) } }
         }
 
-        val deadline = System.currentTimeMillis() + timeoutMs
         var code: Int? = null
-        while (code == null && System.currentTimeMillis() < deadline) {
-            code = try {
-                process.exitValue()
-            } catch (e: IllegalThreadStateException) {
-                Thread.sleep(50)
-                null
-            }
-        }
+        val waiter = thread(isDaemon = true) { runCatching { code = process.waitFor() } }
+        waiter.join(timeoutMs)
         if (code == null) {
             process.destroy()
-            err.appendLine("Timed out after ${timeoutMs / 1000}s")
+            err.appendLine("Timed out or lost the process")
         }
         outReader.join(1000)
         errReader.join(1000)
@@ -89,9 +86,65 @@ object RootShell {
         ShellResult(command, -1, "", e.message ?: e.toString())
     }
 
-    fun isRooted(): Boolean {
-        val result = run("id")
-        return result.code == 0 && result.out.contains("uid=0")
+    // newProcess is private in Shizuku API 13, so it is reached by reflection
+    private fun shizukuProcess(command: String): Process {
+        val method = Shizuku::class.java.getDeclaredMethod(
+            "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
+        )
+        method.isAccessible = true
+        return method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+    }
+
+    fun checkAccess(method: String): Boolean = when (method) {
+        "Root" -> run("id").let { it.code == 0 && it.out.contains("uid=0") }
+        "Shizuku" -> runCatching {
+            if (!Shizuku.pingBinder()) false
+            else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) true
+            else {
+                Shizuku.requestPermission(1)
+                false
+            }
+        }.getOrDefault(false)
+        else -> true
+    }
+}
+
+data class Settings(
+    val method: String = "Root",
+    val launchAfterApply: Boolean = false,
+    val showSystemApps: Boolean = false,
+    val tunedOnly: Boolean = false,
+    val showOutput: Boolean = true,
+    val defaults: Profile = Profile()
+)
+
+class SettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun load() = Settings(
+        prefs.getString("method", null) ?: "Root",
+        prefs.getBoolean("launch", false),
+        prefs.getBoolean("system", false),
+        prefs.getBoolean("tunedOnly", false),
+        prefs.getBoolean("output", true),
+        Profile(
+            prefs.getString("mode", null) ?: "Performance",
+            prefs.getFloat("scale", 0.85f),
+            prefs.getInt("fps", 60)
+        )
+    )
+
+    fun save(s: Settings) {
+        prefs.edit()
+            .putString("method", s.method)
+            .putBoolean("launch", s.launchAfterApply)
+            .putBoolean("system", s.showSystemApps)
+            .putBoolean("tunedOnly", s.tunedOnly)
+            .putBoolean("output", s.showOutput)
+            .putString("mode", s.defaults.mode)
+            .putFloat("scale", s.defaults.scale)
+            .putInt("fps", s.defaults.fps)
+            .apply()
     }
 }
 
@@ -101,10 +154,10 @@ class ProfileStore(context: Context) {
     fun tunedPackages(): Set<String> =
         prefs.all.keys.filter { it.endsWith("/mode") }.map { it.removeSuffix("/mode") }.toSet()
 
-    fun load(pkg: String) = Profile(
-        prefs.getString("$pkg/mode", null) ?: "Performance",
-        prefs.getFloat("$pkg/scale", 0.85f),
-        prefs.getInt("$pkg/fps", 60)
+    fun load(pkg: String, d: Profile) = Profile(
+        prefs.getString("$pkg/mode", null) ?: d.mode,
+        prefs.getFloat("$pkg/scale", d.scale),
+        prefs.getInt("$pkg/fps", d.fps)
     )
 
     fun save(pkg: String, p: Profile) {
@@ -171,36 +224,62 @@ fun MagicTunerScreen() {
     var rooted by remember { mutableStateOf<Boolean?>(null) }
     var busy by remember { mutableStateOf(false) }
     var tuned by remember { mutableStateOf(store.tunedPackages()) }
+    val settingsStore = remember { SettingsStore(ctx.applicationContext) }
+    var settings by remember { mutableStateOf(settingsStore.load()) }
+    var showSettings by remember { mutableStateOf(false) }
+    var recheck by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        rooted = withContext(Dispatchers.IO) { RootShell.isRooted() }
+    fun update(new: Settings) {
+        settings = new
+        settingsStore.save(new)
     }
-    LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { getApps(ctx.packageManager) }
+
+    LaunchedEffect(settings.method, recheck) {
+        rooted = null
+        rooted = withContext(Dispatchers.IO) { RootShell.checkAccess(settings.method) }
+    }
+    LaunchedEffect(settings.showSystemApps) {
+        loading = true
+        apps = withContext(Dispatchers.IO) { getApps(ctx.packageManager, settings.showSystemApps) }
         loading = false
     }
 
     fun execute(app: AppItem, commands: List<String>, onSuccess: () -> Unit) {
         if (busy) return
-        busy = true
         picked = null
+        if (settings.method == "Normal") {
+            // No privileges: hand the commands to the user to run from a PC
+            val text = commands.joinToString("\n") { "adb shell $it" }
+            val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("commands", text))
+            status = "Normal mode: nothing was applied. Copied:\n$text"
+            return
+        }
+        busy = true
+        val method = settings.method
         status = "Running for ${app.name}..."
         scope.launch {
-            val results = withContext(Dispatchers.IO) { commands.map { RootShell.run(it) } }
+            val results = withContext(Dispatchers.IO) { commands.map { RootShell.run(it, method) } }
             val ok = results.all { it.ok }
             if (ok) {
                 onSuccess()
                 tuned = store.tunedPackages()
             }
             val title = if (ok) "Success" else "Failed (profile not updated)"
-            status = "$title: ${app.name}\n\n" + results.joinToString("\n\n") { it.report() }
+            status = "$title: ${app.name}" +
+                if (settings.showOutput || !ok) "\n\n" + results.joinToString("\n\n") { it.report() } else ""
+            if (ok && settings.launchAfterApply) {
+                ctx.packageManager.getLaunchIntentForPackage(app.pkg)?.let { ctx.startActivity(it) }
+            }
             busy = false
         }
     }
 
-    val shown = remember(apps, query) {
-        if (query.isBlank()) apps
-        else apps.filter { it.name.contains(query, true) || it.pkg.contains(query, true) }
+    val shown = remember(apps, query, settings.tunedOnly, tuned) {
+        apps.filter {
+            (!settings.tunedOnly || it.pkg in tuned) &&
+                (query.isBlank() || it.name.contains(query, true) || it.pkg.contains(query, true))
+        }
     }
 
     Scaffold(topBar = {
@@ -213,8 +292,9 @@ fun MagicTunerScreen() {
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.secondary
                 )
-                RootBadge(rooted)
+                TextButton(onClick = { showSettings = true }) { Text("Settings") }
             }
+            RootBadge(settings.method, rooted)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
@@ -271,8 +351,50 @@ fun MagicTunerScreen() {
         }
     }
 
+    if (showSettings) {
+        var confirmClear by remember { mutableStateOf(false) }
+        ModalBottomSheet(onDismissRequest = { showSettings = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Choices("Run method", listOf("Root", "Shizuku", "Normal"), settings.method, { it }) {
+                    update(settings.copy(method = it))
+                }
+                OutlinedButton(onClick = { recheck++ }) { Text("Check access again") }
+                Toggle("Launch game after apply", settings.launchAfterApply) { update(settings.copy(launchAfterApply = it)) }
+                Toggle("Show system apps", settings.showSystemApps) { update(settings.copy(showSystemApps = it)) }
+                Toggle("Show tuned apps only", settings.tunedOnly) { update(settings.copy(tunedOnly = it)) }
+                Toggle("Show command output", settings.showOutput) { update(settings.copy(showOutput = it)) }
+                val d = settings.defaults
+                Choices("Default mode", listOf("Battery", "Balanced", "Performance"), d.mode, { it }) {
+                    update(settings.copy(defaults = d.copy(mode = it)))
+                }
+                Choices("Default downscale", listOf(0.7f, 0.85f, 1.0f), d.scale, { "${(it * 100).roundToInt()}%" }) {
+                    update(settings.copy(defaults = d.copy(scale = it)))
+                }
+                Choices("Default FPS", listOf(30, 60, 90, 120), d.fps, { "$it" }) {
+                    update(settings.copy(defaults = d.copy(fps = it)))
+                }
+                OutlinedButton(onClick = {
+                    if (confirmClear) {
+                        tuned.forEach { store.remove(it) }
+                        tuned = emptySet()
+                    }
+                    confirmClear = !confirmClear
+                }) { Text(if (confirmClear) "Tap again to confirm" else "Forget all saved profiles") }
+                Text(
+                    "Forgetting profiles does not reset games on the phone. Use Reset to Default for that.",
+                    style = MaterialTheme.typography.bodySmall, color = Color.Gray
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
     picked?.let { app ->
-        val saved = remember(app.pkg) { store.load(app.pkg) }
+        val saved = remember(app.pkg) { store.load(app.pkg, settings.defaults) }
         var mode by remember(app.pkg) { mutableStateOf(saved.mode) }
         var scale by remember(app.pkg) { mutableFloatStateOf(saved.scale) }
         var fps by remember(app.pkg) { mutableIntStateOf(saved.fps) }
@@ -310,15 +432,15 @@ fun MagicTunerScreen() {
                         val profile = Profile(mode, scale, fps)
                         execute(app, commandsFor(app.pkg, profile)) { store.save(app.pkg, profile) }
                     },
-                    enabled = rooted == true && !busy,
+                    enabled = (settings.method == "Normal" || rooted == true) && !busy,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text("Apply Profile") }
+                ) { Text(if (settings.method == "Normal") "Copy ADB Commands" else "Apply Profile") }
                 OutlinedButton(
                     onClick = {
                         execute(app, listOf("cmd game reset ${app.pkg}")) { store.remove(app.pkg) }
                     },
-                    enabled = rooted == true && !busy,
+                    enabled = (settings.method == "Normal" || rooted == true) && !busy,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("Reset to Default") }
@@ -329,11 +451,30 @@ fun MagicTunerScreen() {
 }
 
 @Composable
-private fun RootBadge(rooted: Boolean?) {
-    when (rooted) {
-        null -> Pill("Root: Checking", Color.Gray)
-        true -> Pill("Root: Granted", Color(0xFF00E676))
-        false -> Pill("Root: Denied / Not Found", Color(0xFFFFAB00))
+private fun RootBadge(method: String, granted: Boolean?) {
+    when {
+        method == "Normal" -> Pill("Normal mode", Color.Gray)
+        granted == null -> Pill("$method: Checking", Color.Gray)
+        granted -> Pill("$method: Granted", Color(0xFF00E676))
+        else -> Pill("$method: Denied / Not Found", Color(0xFFFFAB00))
+    }
+}
+
+@Composable
+private fun <T> Choices(title: String, options: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
+    Text(title, fontWeight = FontWeight.SemiBold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach {
+            FilterChip(selected = it == selected, onClick = { onPick(it) }, label = { Text(label(it)) })
+        }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -350,9 +491,9 @@ private fun Pill(text: String, color: Color) {
     }
 }
 
-private fun getApps(pm: PackageManager): List<AppItem> =
+private fun getApps(pm: PackageManager, system: Boolean): List<AppItem> =
     pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+        .filter { system || (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
         .map { AppItem(pm.getApplicationLabel(it).toString(), it.packageName, toBitmap(pm.getApplicationIcon(it))) }
         .sortedBy { it.name.lowercase() }
 
