@@ -48,7 +48,7 @@ data class Profile(val mode: String = "Performance", val scale: Float = 0.85f, v
 data class ShellResult(val command: String, val code: Int, val out: String, val err: String) {
     // cmd game can print an error and still exit with 0, so the output is checked too
     val ok: Boolean
-        get() = code == 0 && listOf("error", "exception", "invalid", "not supported", "unknown", "failed")
+        get() = code == 0 && listOf("error", "exception", "invalid", "not supported", "unknown", "failed", "permission denied", "no such file")
             .none { (out + err).contains(it, ignoreCase = true) }
 
     fun report(): String = buildString {
@@ -60,7 +60,15 @@ data class ShellResult(val command: String, val code: Int, val out: String, val 
 
 // Blocking: call only from Dispatchers.IO
 object RootShell {
-    fun run(command: String, method: String = "Root", timeoutMs: Long = 30_000): ShellResult = try {
+    // Every command goes through here, so the history shows the real outcome
+    fun run(command: String, method: String = "Root", timeoutMs: Long = 30_000): ShellResult {
+        val start = System.currentTimeMillis()
+        val result = execute(command, method, timeoutMs)
+        CommandLog.add(result, method, start, System.currentTimeMillis() - start)
+        return result
+    }
+
+    private fun execute(command: String, method: String, timeoutMs: Long): ShellResult = try {
         val process: Process = if (method == "Shizuku") shizukuProcess(command)
             else ProcessBuilder("su", "-c", command).start()
         process.outputStream.close()
