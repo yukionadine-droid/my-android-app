@@ -300,7 +300,7 @@ fun ExtraCards() {
 @Composable
 private fun Card(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF0D1015)).padding(16.dp),
+        Modifier.fillMaxWidth().glass().padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(title, color = Color(0xFF7FD8FF), fontWeight = FontWeight.Bold)
