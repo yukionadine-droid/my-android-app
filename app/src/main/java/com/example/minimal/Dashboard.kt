@@ -17,6 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -30,9 +34,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 private val Accent = Color(0xFF7FD8FF)
-private val Muted = Color(0xFF8A93A3)
-private val Panel = Color(0xFF0D1015)
-private val Edge = Color(0xFF1C2129)
+private val Muted = Color(0xFFB4BED0)
+private val Edge = Color(0x33FFFFFF)
 private val Night = Color(0xFF04060A)
 
 private data class Stats(
@@ -46,12 +49,22 @@ private data class Stats(
 @Composable
 fun AppRoot() {
     var tab by remember { mutableIntStateOf(0) }
-    Box(Modifier.fillMaxSize()) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Accent, onPrimary = Night, secondary = Accent,
+            secondaryContainer = Color(0x407FD8FF), onSecondaryContainer = Color.White,
+            surface = Color(0xF2111726), surfaceVariant = Color(0x33FFFFFF), outline = Color(0x55FFFFFF)
+        )
+    ) {
+    Box(Modifier.fillMaxSize().aurora()) {
         if (tab == 0) Dashboard() else MagicTunerScreen()
         Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
-                .clip(RoundedCornerShape(50)).background(Color(0xF216191F))
-                .border(1.dp, Edge, RoundedCornerShape(50)).padding(6.dp),
+                .shadow(20.dp, RoundedCornerShape(50))
+                .clip(RoundedCornerShape(50)).background(Color(0xE6121A2B))
+                .background(Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x08FFFFFF))))
+                .border(1.dp, Brush.verticalGradient(listOf(Color(0x99FFFFFF), Color(0x1AFFFFFF))), RoundedCornerShape(50))
+                .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf("Home", "Games").forEachIndexed { i, label ->
@@ -67,6 +80,21 @@ fun AppRoot() {
             }
         }
     }
+    }
+}
+
+// Soft coloured light behind the glass, so the panels have something to tint
+private fun Modifier.aurora(): Modifier = drawBehind {
+    drawRect(Night)
+    fun glow(color: Color, x: Float, y: Float, radius: Float) {
+        val center = Offset(size.width * x, size.height * y)
+        val r = size.width * radius
+        drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), center, r), r, center)
+    }
+    glow(Color(0x996A3DFF), 0.05f, 0.08f, 0.9f)
+    glow(Color(0x7700C2FF), 1.0f, 0.38f, 0.85f)
+    glow(Color(0x66FF3D9A), 0.1f, 0.72f, 0.8f)
+    glow(Color(0x5500E5B0), 0.9f, 1.0f, 0.9f)
 }
 
 private fun readGhz(file: String): Float? =
@@ -106,11 +134,14 @@ private fun Dashboard() {
     }
 
     Column(
-        Modifier.fillMaxSize().background(Night).verticalScroll(rememberScrollState())
-            .statusBarsPadding().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 120.dp),
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+           .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Real-time Monitoring", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Column {
+            Text("Magic Tuner", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+            Text("Real-time Monitoring", color = Accent)
+        }
 
         Row(Modifier.height(210.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.weight(1f).fillMaxHeight().panel().padding(16.dp)) {
@@ -154,9 +185,7 @@ private fun Dashboard() {
     }
 }
 
-private fun Modifier.panel(): Modifier = clip(RoundedCornerShape(24.dp))
-    .background(Panel)
-    .border(1.dp, Edge, RoundedCornerShape(24.dp))
+private fun Modifier.panel(): Modifier = glass()
 
 @Composable
 private fun Value(number: String, unit: String, size: Int) {
