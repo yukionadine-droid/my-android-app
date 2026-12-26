@@ -145,6 +145,8 @@ private fun Dashboard() {
             Value(stats.ping?.toString() ?: "--", "ms", 30)
         }
 
+        ExtraCards()
+
         Column(Modifier.padding(vertical = 8.dp)) {
             Text("${Build.MANUFACTURER} ${Build.MODEL}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text("Android ${Build.VERSION.RELEASE} • ${Build.SUPPORTED_ABIS.firstOrNull()}", color = Muted)
