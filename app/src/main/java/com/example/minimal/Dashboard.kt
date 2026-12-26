@@ -1,0 +1,176 @@
+package com.example.minimal
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+
+private val Accent = Color(0xFF7FD8FF)
+private val Muted = Color(0xFF8A93A3)
+private val Panel = Color(0xFF0D1015)
+private val Edge = Color(0xFF1C2129)
+private val Night = Color(0xFF04060A)
+
+private data class Stats(
+    val ram: Int = 0,
+    val storage: Int = 0,
+    val ghz: Float? = null,
+    val maxGhz: Float? = null,
+    val ping: Long? = null
+)
+
+@Composable
+fun AppRoot() {
+    var tab by remember { mutableIntStateOf(0) }
+    Box(Modifier.fillMaxSize()) {
+        if (tab == 0) Dashboard() else MagicTunerScreen()
+        Row(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
+                .clip(RoundedCornerShape(50)).background(Color(0xF216191F))
+                .border(1.dp, Edge, RoundedCornerShape(50)).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("Home", "Games").forEachIndexed { i, label ->
+                Text(
+                    label,
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(if (tab == i) Accent.copy(alpha = 0.18f) else Color.Transparent)
+                        .clickable { tab = i }
+                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                    color = if (tab == i) Accent else Muted,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+private fun readGhz(file: String): Float? =
+    (0 until Runtime.getRuntime().availableProcessors()).mapNotNull {
+        runCatching {
+            File("/sys/devices/system/cpu/cpu$it/cpufreq/$file").readText().trim().toFloat() / 1_000_000f
+        }.getOrNull()
+    }.maxOrNull()
+
+private fun readStats(context: Context): Stats {
+    val memory = ActivityManager.MemoryInfo()
+    (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+    val disk = StatFs(Environment.getDataDirectory().path)
+    val ping = runCatching {
+        val start = System.nanoTime()
+        Socket().use { it.connect(InetSocketAddress("8.8.8.8", 53), 1500) }
+        (System.nanoTime() - start) / 1_000_000
+    }.getOrNull()
+    return Stats(
+        ram = (100 - memory.availMem * 100 / memory.totalMem).toInt(),
+        storage = (100 - disk.availableBytes * 100 / disk.totalBytes).toInt(),
+        ghz = readGhz("scaling_cur_freq"),
+        maxGhz = readGhz("cpuinfo_max_freq"),
+        ping = ping
+    )
+}
+
+@Composable
+private fun Dashboard() {
+    val context = LocalContext.current
+    var stats by remember { mutableStateOf(Stats()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            stats = withContext(Dispatchers.IO) { readStats(context) }
+            delay(2000)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Night).verticalScroll(rememberScrollState())
+            .statusBarsPadding().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Real-time Monitoring", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+        Row(Modifier.height(210.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(Modifier.weight(1f).fillMaxHeight().panel().padding(16.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Bottom) {
+                    Text("RAM", color = Muted)
+                    Value("${stats.ram}", "%", 40)
+                }
+                Box(
+                    Modifier.width(10.dp).fillMaxHeight().clip(RoundedCornerShape(50)).background(Edge),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(Modifier.fillMaxWidth().fillMaxHeight(stats.ram / 100f).background(Accent))
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Small(Modifier.weight(1f), "Storage", "${stats.storage}", "%", stats.storage / 100f)
+                val now = stats.ghz
+                val max = stats.maxGhz
+                Small(
+                    Modifier.weight(1f), "CPU",
+                    now?.let { "%.2f".format(it) } ?: "--", "GHz",
+                    if (now != null && max != null) now / max else 0f
+                )
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().panel().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Network", color = Muted)
+                Text("8.8.8.8", color = Muted, fontSize = 12.sp)
+            }
+            Value(stats.ping?.toString() ?: "--", "ms", 30)
+        }
+
+        Column(Modifier.padding(vertical = 8.dp)) {
+            Text("${Build.MANUFACTURER} ${Build.MODEL}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Android ${Build.VERSION.RELEASE} • ${Build.SUPPORTED_ABIS.firstOrNull()}", color = Muted)
+        }
+    }
+}
+
+private fun Modifier.panel(): Modifier = clip(RoundedCornerShape(24.dp))
+    .background(Panel)
+    .border(1.dp, Edge, RoundedCornerShape(24.dp))
+
+@Composable
+private fun Value(number: String, unit: String, size: Int) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(number, fontSize = size.sp, fontWeight = FontWeight.Bold)
+        Text(" $unit", color = Accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
+    }
+}
+
+@Composable
+private fun Small(modifier: Modifier, title: String, number: String, unit: String, fill: Float) {
+    Column(modifier.fillMaxWidth().panel().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+        Text(title, color = Muted)
+        Value(number, unit, 26)
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Edge)) {
+            Box(Modifier.fillMaxWidth(fill.coerceIn(0f, 1f)).fillMaxHeight().background(Accent))
+        }
+    }
+}
