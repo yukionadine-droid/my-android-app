@@ -205,6 +205,14 @@ private fun commandsFor(pkg: String, p: Profile): List<String> {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Ask for the fastest refresh rate at the current resolution (120Hz where supported)
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        val current = display.mode
+        display.supportedModes
+            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+            ?.let { best -> window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId } }
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
