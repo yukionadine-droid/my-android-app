@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun battery(context: Context): Pair<Int, Float> {
@@ -81,16 +82,37 @@ class OverlayService : Service() {
             type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; x = 40; y = 80 }
         val text = HudView(this)
+        text.prefs = OverlayPrefsStore.load(this)
+
         var dx = 0f
         var dy = 0f
+        var startX = 0f
+        var startY = 0f
+        var moved = false
         text.setOnTouchListener { v, e ->
-            if (e.action == MotionEvent.ACTION_DOWN) {
-                dx = params.x - e.rawX
-                dy = params.y - e.rawY
-            } else if (e.action == MotionEvent.ACTION_MOVE) {
-                params.x = (e.rawX + dx).toInt()
-                params.y = (e.rawY + dy).toInt()
-                manager.updateViewLayout(v, params)
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dx = params.x - e.rawX
+                    dy = params.y - e.rawY
+                    startX = e.rawX
+                    startY = e.rawY
+                    moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (abs(e.rawX - startX) > 12 || abs(e.rawY - startY) > 12) moved = true
+                    if (moved) {
+                        params.x = (e.rawX + dx).toInt()
+                        params.y = (e.rawY + dy).toInt()
+                        manager.updateViewLayout(v, params)
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!moved) {
+                    // A tap toggles minimize and saves the choice
+                    val p = text.prefs.copy(minimized = !text.prefs.minimized)
+                    OverlayPrefsStore.save(this, p)
+                    text.prefs = p
+                    manager.updateViewLayout(v, params)
+                }
             }
             true
         }
@@ -102,6 +124,12 @@ class OverlayService : Service() {
         val sampler = HudSampler(method)
         scope.launch {
             while (isActive) {
+                // Picks up size and style changes made in the app
+                val latest = OverlayPrefsStore.load(this@OverlayService)
+                if (latest != text.prefs) {
+                    text.prefs = latest
+                    manager.updateViewLayout(text, params)
+                }
                 val memory = ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }
                 val used = memory.totalMem - memory.availMem
                 text.data = withContext(Dispatchers.IO) {
@@ -220,8 +248,10 @@ fun ExtraCards() {
             }) { Text("Start") }
             OutlinedButton(onClick = { context.stopService(Intent(context, OverlayService::class.java)) }) { Text("Stop") }
         }
-        Text("Drag it to move it. FPS needs Root or Shizuku.", fontSize = 12.sp)
+        Text("Drag to move. Tap to minimize or expand. FPS needs Root or Shizuku.", fontSize = 12.sp)
     }
+
+    OverlayStyleCard()
 
     Card("Safety") {
         Button(enabled = !busy && method != "Normal", modifier = Modifier.fillMaxWidth(), onClick = {
@@ -247,6 +277,35 @@ fun ExtraCards() {
     }
 
     if (message.isNotEmpty()) Text(message, fontSize = 12.sp)
+}
+
+@Composable
+fun OverlayStyleCard() {
+    val context = LocalContext.current
+    var prefs by remember { mutableStateOf(OverlayPrefsStore.load(context)) }
+
+    fun update(p: OverlayPrefs) {
+        prefs = p
+        OverlayPrefsStore.save(context, p)
+    }
+
+    Card("FPS overlay style") {
+        Text("Size: ${prefs.sizeName}")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Small", "Medium", "Large").forEachIndexed { i, name ->
+                OutlinedButton(onClick = { update(prefs.copy(size = i)) }) { Text(name) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { update(prefs.copy(fpsOnly = !prefs.fpsOnly)) }) {
+                Text(if (prefs.fpsOnly) "Show full panel" else "FPS only")
+            }
+            OutlinedButton(onClick = { update(prefs.copy(minimized = !prefs.minimized)) }) {
+                Text(if (prefs.minimized) "Expand" else "Minimize")
+            }
+        }
+        Text("Changes apply to a running overlay within a second.", fontSize = 12.sp)
+    }
 }
 
 @Composable
