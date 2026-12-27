@@ -193,6 +193,8 @@ fun ExtraCards() {
     var tuned by remember { mutableStateOf(store.tunedPackages()) }
     var power by remember { mutableStateOf(battery(context)) }
     var message by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf("") }
+    var showDetails by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
@@ -225,8 +227,9 @@ fun ExtraCards() {
                         val results = withContext(Dispatchers.IO) {
                             boostCommands(pkg, store.load(pkg, Profile())).map { RootShell.run(it, method) }
                         }
-                        message = if (results.all { it.ok }) "Boosted $label"
-                        else results.filterNot { it.ok }.joinToString("\n") { it.report() }
+                        details = results.filterNot { it.ok }.joinToString("\n") { it.report() }
+                        message = if (details.isEmpty()) "Boosted $label"
+                        else "Boost failed. Check $method access."
                     } else message = "Normal mode: launched without boost"
                     context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it) }
                     busy = false
@@ -260,7 +263,13 @@ fun ExtraCards() {
                 confirm = false
                 busy = true
                 message = "Restoring..."
+                details = ""
                 scope.launch {
+                    if (!withContext(Dispatchers.IO) { RootShell.checkAccess(method) }) {
+                        message = "Nothing was restored: $method access is not available."
+                        busy = false
+                        return@launch
+                    }
                     val failed = withContext(Dispatchers.IO) {
                         restoreCommands(method, tuned).map { RootShell.run(it, method) }.filterNot { it.ok }
                     }
@@ -268,7 +277,10 @@ fun ExtraCards() {
                         tuned.forEach { store.remove(it) }
                         tuned = emptySet()
                         message = "Everything restored"
-                    } else message = "Some steps failed:\n" + failed.joinToString("\n") { it.report() }
+                    } else {
+                        message = "${failed.size} restore steps failed."
+                        details = failed.joinToString("\n") { it.report() }
+                    }
                     busy = false
                 }
             }
@@ -277,6 +289,10 @@ fun ExtraCards() {
     }
 
     if (message.isNotEmpty()) Text(message, fontSize = 12.sp)
+    if (details.isNotEmpty()) {
+        TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
+        if (showDetails) Text(details, fontSize = 12.sp)
+    }
 }
 
 @Composable
@@ -293,16 +309,14 @@ fun OverlayStyleCard() {
         Text("Size: ${prefs.sizeName}")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Small", "Medium", "Large").forEachIndexed { i, name ->
-                OutlinedButton(onClick = { update(prefs.copy(size = i)) }) { Text(name) }
+                FilterChip(selected = prefs.size == i, onClick = { update(prefs.copy(size = i)) }, label = { Text(name) })
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { update(prefs.copy(fpsOnly = !prefs.fpsOnly)) }) {
-                Text(if (prefs.fpsOnly) "Show full panel" else "FPS only")
-            }
-            OutlinedButton(onClick = { update(prefs.copy(minimized = !prefs.minimized)) }) {
-                Text(if (prefs.minimized) "Expand" else "Minimize")
-            }
+            FilterChip(selected = prefs.fpsOnly, onClick = { update(prefs.copy(fpsOnly = !prefs.fpsOnly)) },
+                label = { Text("FPS only") })
+            FilterChip(selected = prefs.minimized, onClick = { update(prefs.copy(minimized = !prefs.minimized)) },
+                label = { Text("Minimized") })
         }
         Text("Changes apply to a running overlay within a second.", fontSize = 12.sp)
     }

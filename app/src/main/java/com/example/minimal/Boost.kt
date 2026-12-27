@@ -79,7 +79,7 @@ fun BoostSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xF2151A2E), contentColor = Color.White) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Section("CPU (root only)", root, run, listOf(

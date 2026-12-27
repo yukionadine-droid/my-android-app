@@ -41,7 +41,10 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
-data class AppItem(val name: String, val pkg: String, val icon: ImageBitmap)
+data class AppItem(val name: String, val pkg: String, val icon: ImageBitmap, val isGame: Boolean)
+
+// Kept for the life of the process, so the Games tab does not reload every visit
+private val appCache = mutableMapOf<Boolean, List<AppItem>>()
 
 data class Profile(val mode: String = "Performance", val scale: Float = 0.85f, val fps: Int = 60)
 
@@ -131,7 +134,8 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun load() = Settings(
-        prefs.getString("method", null) ?: "Root",
+        prefs.getString("method", null)
+            ?: if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) "Shizuku" else "Root",
         prefs.getBoolean("launch", false),
         prefs.getBoolean("system", false),
         prefs.getBoolean("tunedOnly", false),
@@ -228,6 +232,7 @@ fun MagicTunerScreen() {
     val scope = rememberCoroutineScope()
     val store = remember { ProfileStore(ctx.applicationContext) }
     var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
+    var showAll by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<AppItem?>(null) }
@@ -251,8 +256,16 @@ fun MagicTunerScreen() {
         rooted = withContext(Dispatchers.IO) { RootShell.checkAccess(settings.method) }
     }
     LaunchedEffect(settings.showSystemApps) {
-        loading = true
-        apps = withContext(Dispatchers.IO) { getApps(ctx.packageManager, settings.showSystemApps) }
+        val system = settings.showSystemApps
+        val cached = appCache[system]
+        apps = cached ?: emptyList()
+        loading = cached == null
+        // The cached list shows at once, then picks up new installs
+        val fresh = withContext(Dispatchers.IO) {
+            getApps(ctx.packageManager, system).filter { it.pkg != ctx.packageName }
+        }
+        appCache[system] = fresh
+        apps = fresh
         loading = false
     }
 
@@ -287,10 +300,13 @@ fun MagicTunerScreen() {
         }
     }
 
-    val shown = remember(apps, query, settings.tunedOnly, tuned) {
+    val shown = remember(apps, query, settings.tunedOnly, tuned, showAll) {
         apps.filter {
             (!settings.tunedOnly || it.pkg in tuned) &&
-                (query.isBlank() || it.name.contains(query, true) || it.pkg.contains(query, true))
+                (
+                // Searching looks through every app, for games that do not declare themselves
+                if (query.isBlank()) showAll || settings.tunedOnly || it.isGame || it.pkg in tuned
+                else it.name.contains(query, true) || it.pkg.contains(query, true))
         }
     }
 
@@ -307,7 +323,15 @@ fun MagicTunerScreen() {
                 TextButton(onClick = { showBoost = true }) { Text("Boost") }
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
             }
-            RootBadge(settings.method, rooted)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                RootBadge(settings.method, rooted)
+                Spacer(Modifier.weight(1f))
+                FilterChip(selected = showAll, onClick = { showAll = !showAll }, label = { Text("All apps") })
+            }
+            if (rooted == false) Text(
+                "Profiles need Root or Shizuku. Change the run method in Settings.",
+                style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFAB00)
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
@@ -390,7 +414,7 @@ fun MagicTunerScreen() {
         var confirmClear by remember { mutableStateOf(false) }
         ModalBottomSheet(onDismissRequest = { showSettings = false }) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -439,7 +463,7 @@ fun MagicTunerScreen() {
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(app.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -539,7 +563,12 @@ private fun Pill(text: String, color: Color) {
 private fun getApps(pm: PackageManager, system: Boolean): List<AppItem> =
     pm.getInstalledApplications(PackageManager.GET_META_DATA)
         .filter { system || (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-        .map { AppItem(pm.getApplicationLabel(it).toString(), it.packageName, toBitmap(pm.getApplicationIcon(it))) }
+        .map {
+            @Suppress("DEPRECATION")
+            val game = (it.flags and ApplicationInfo.FLAG_IS_GAME) != 0 ||
+                (android.os.Build.VERSION.SDK_INT >= 26 && it.category == ApplicationInfo.CATEGORY_GAME)
+            AppItem(pm.getApplicationLabel(it).toString(), it.packageName, toBitmap(pm.getApplicationIcon(it)), game)
+        }
         .sortedBy { it.name.lowercase() }
 
 private fun toBitmap(d: Drawable): ImageBitmap {
