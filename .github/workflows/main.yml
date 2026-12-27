@@ -20,6 +20,14 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Restore signing key
+        env:
+          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE" || { echo "Secret DEBUG_KEYSTORE_B64 is missing"; exit 1; }
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+
       - name: Build
         run: gradle assembleDebug --stacktrace
 
