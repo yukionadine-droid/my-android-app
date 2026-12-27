@@ -19,6 +19,40 @@ data class HudData(
     val note: String = ""
 )
 
+data class OverlayPrefs(
+    val size: Int = 0,
+    val fpsOnly: Boolean = false,
+    val minimized: Boolean = false
+) {
+    val factor: Float get() = when (size) {
+        0 -> 0.8f
+        1 -> 1f
+        else -> 1.2f
+    }
+    val sizeName: String get() = listOf("Small", "Medium", "Large")[size.coerceIn(0, 2)]
+}
+
+object OverlayPrefsStore {
+    private const val FILE = "overlay_prefs"
+
+    fun load(context: Context): OverlayPrefs {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return OverlayPrefs(
+            size = p.getInt("size", 0),
+            fpsOnly = p.getBoolean("fpsOnly", false),
+            minimized = p.getBoolean("minimized", false)
+        )
+    }
+
+    fun save(context: Context, prefs: OverlayPrefs) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putInt("size", prefs.size)
+            .putBoolean("fpsOnly", prefs.fpsOnly)
+            .putBoolean("minimized", prefs.minimized)
+            .apply()
+    }
+}
+
 class HudSampler(private val method: String) {
     private var lastTotal = 0L
     private var lastIdle = 0L
@@ -152,11 +186,27 @@ class HudView(context: Context) : View(context) {
             invalidate()
         }
 
+    var prefs = OverlayPrefs()
+        set(value) {
+            field = value
+            requestLayout()
+            invalidate()
+        }
+
     private val unit = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    // Layout grid size for the current style, before scaling
+    private fun grid(): Pair<Float, Float> = when {
+        prefs.minimized -> 96f to 30f
+        prefs.fpsOnly -> 80f to 44f
+        else -> 220f to 206f
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension((220 * unit).toInt(), (206 * unit).toInt())
+        val (w, h) = grid()
+        val s = unit * prefs.factor
+        setMeasuredDimension((w * s).toInt(), (h * s).toInt())
     }
 
     private fun box(c: Canvas, l: Float, t: Float, r: Float, b: Float, color: Long, radius: Float) {
@@ -165,12 +215,15 @@ class HudView(context: Context) : View(context) {
         c.drawRoundRect(l, t, r, b, radius, radius, paint)
     }
 
-    private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Long = 0xFFFFFFFF, right: Boolean = false) {
+    private fun text(
+        c: Canvas, s: String, x: Float, y: Float, size: Float,
+        color: Long = 0xFFFFFFFF, align: Paint.Align = Paint.Align.LEFT
+    ) {
         paint.style = Paint.Style.FILL
         paint.color = color.toInt()
         paint.textSize = size
         paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        paint.textAlign = if (right) Paint.Align.RIGHT else Paint.Align.LEFT
+        paint.textAlign = align
         c.drawText(s, x, y, paint)
     }
 
@@ -189,6 +242,13 @@ class HudView(context: Context) : View(context) {
         }
     }
 
+    private fun fpsColor(fps: Int?): Long = when {
+        fps == null -> 0xB3FFFFFF
+        fps >= 55 -> 0xFF30D158
+        fps >= 40 -> 0xFFFFD60A
+        else -> 0xFFFF453A
+    }
+
     private fun row(c: Canvas, top: Float, name: String, temp: Int?, load: Int?) {
         box(c, 5f, top, 215f, top + 36f, 0x40000000, 9f)
         text(c, name, 18f, top + 23f, 12f, 0xB3FFFFFF)
@@ -198,16 +258,37 @@ class HudView(context: Context) : View(context) {
         text(c, load?.let { "$it%" } ?: "--", 159f, top + 24f, 18f)
     }
 
-    // Everything is laid out on a 220 x 206 grid and scaled to the screen density
+    // Each style is laid out on its own grid and scaled by density and the chosen size
     override fun onDraw(canvas: Canvas) {
-        canvas.scale(unit, unit)
+        val s = unit * prefs.factor
+        canvas.scale(s, s)
+        when {
+            prefs.minimized -> drawPill(canvas)
+            prefs.fpsOnly -> drawFpsOnly(canvas)
+            else -> drawFull(canvas)
+        }
+    }
+
+    private fun drawPill(c: Canvas) {
+        box(c, 0f, 0f, 96f, 30f, 0xD92A0E12, 15f)
+        text(c, "FPS", 12f, 20f, 10f, 0xB3FFFFFF)
+        text(c, data.fps?.toString() ?: "--", 84f, 20f, 14f, fpsColor(data.fps), Paint.Align.RIGHT)
+    }
+
+    private fun drawFpsOnly(c: Canvas) {
+        box(c, 0f, 0f, 80f, 44f, 0xD92A0E12, 12f)
+        text(c, data.fps?.toString() ?: "--", 40f, 26f, 22f, fpsColor(data.fps), Paint.Align.CENTER)
+        text(c, "FPS", 40f, 39f, 9f, 0xB3FFFFFF, Paint.Align.CENTER)
+    }
+
+    private fun drawFull(canvas: Canvas) {
         box(canvas, 0f, 0f, 220f, 206f, 0xD92A0E12, 14f)
         box(canvas, 5f, 5f, 215f, 81f, 0x40000000, 10f)
         text(canvas, "FPS", 18f, 29f, 12f, 0xB3FFFFFF)
         text(canvas, data.fps?.toString() ?: "--", 62f, 32f, 24f)
         val last = data.frameMs.lastOrNull()
         val side = data.note.ifEmpty { last?.let { "%.1f ms".format(it) } ?: "-- ms" }
-        text(canvas, side, 204f, 29f, if (data.note.isEmpty()) 12f else 10f, 0xB3FFFFFF, true)
+        text(canvas, side, 204f, 29f, if (data.note.isEmpty()) 12f else 10f, 0xB3FFFFFF, Paint.Align.RIGHT)
 
         // Frame time graph: spikes upward are slow frames
         if (data.frameMs.size > 1) {
