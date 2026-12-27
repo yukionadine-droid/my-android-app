@@ -43,30 +43,9 @@ private fun battery(context: Context): Pair<Int, Float> {
     return level * 100 / scale.coerceAtLeast(1) to temp
 }
 
-// The app in front. Newer Android says topResumedActivity, older says mResumedActivity
-private fun foreground(method: String): String? {
-    val out = RootShell.run("dumpsys activity activities | grep -m1 -E 'ResumedActivity[:=]'", method, 3000).out
-    return Regex("\\s([a-zA-Z][\\w.]*)/").find(out)?.groupValues?.get(1)
-}
-
-// Frames shown on screen by each of the app's layers, games included
-private fun layerFrames(method: String, pkg: String): Map<String, Long> {
-    val out = RootShell.run(
-        "dumpsys SurfaceFlinger --timestats -dump | grep -E '^ *(layerName|totalFrames) ='", method, 3000
-    ).out
-    val frames = mutableMapOf<String, Long>()
-    var layer = ""
-    out.lineSequence().forEach {
-        val value = it.substringAfter("=").trim()
-        if (it.trim().startsWith("layerName")) layer = value
-        else if (pkg in layer) value.toLongOrNull()?.let { n -> frames[layer] = n }
-    }
-    return frames
-}
-
 class OverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var view: TextView? = null
+    private var view: HudView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -101,12 +80,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; x = 40; y = 80 }
-        val text = TextView(this).apply {
-            setTextColor(AndroidColor.WHITE)
-            setBackgroundColor(0xB0000000.toInt())
-            textSize = 12f
-            setPadding(16, 8, 16, 8)
-        }
+        val text = HudView(this)
         var dx = 0f
         var dy = 0f
         text.setOnTouchListener { v, e ->
@@ -125,36 +99,14 @@ class OverlayService : Service() {
 
         val method = SettingsStore(this).load().method
         val activity = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val sampler = HudSampler(method)
         scope.launch {
-            if (method != "Normal") withContext(Dispatchers.IO) {
-                RootShell.run("dumpsys SurfaceFlinger --timestats -clear -enable", method, 3000)
-            }
-            var pkg: String? = null
-            var last = emptyMap<String, Long>()
-            var lastTime = 0L
-            var tick = 0
             while (isActive) {
-                var fps = "--"
-                if (method == "Normal") fps = "needs Root/Shizuku"
-                else {
-                    if (tick % 3 == 0) pkg = withContext(Dispatchers.IO) { foreground(method) }
-                    val p = pkg
-                    if (p == null) fps = "no access"
-                    else {
-                        val frames = withContext(Dispatchers.IO) { layerFrames(method, p) }
-                        val now = SystemClock.elapsedRealtime()
-                        // The busiest layer is the one the game draws on
-                        val drawn = frames.mapNotNull { (name, n) -> last[name]?.let { n - it } }.maxOrNull()
-                        if (drawn != null && drawn >= 0 && now > lastTime) {
-                            fps = (drawn * 1000f / (now - lastTime)).roundToInt().toString()
-                        }
-                        last = frames
-                        lastTime = now
-                    }
-                }
                 val memory = ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }
-                text.text = "FPS $fps  |  ${battery(this@OverlayService).second}°C  |  RAM ${100 - memory.availMem * 100 / memory.totalMem}%"
-                tick++
+                val used = memory.totalMem - memory.availMem
+                text.data = withContext(Dispatchers.IO) {
+                    sampler.sample(used / 1_073_741_824f, (used * 100 / memory.totalMem).toInt())
+                }
                 delay(1000)
             }
         }
