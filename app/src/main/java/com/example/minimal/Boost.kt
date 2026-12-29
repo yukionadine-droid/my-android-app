@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-val GlassShape = RoundedCornerShape(24.dp)
+val GlassShape = RoundedCornerShape(20.dp)
 
 val GlassBackground = Brush.linearGradient(
     listOf(Color(0xFF241358), Color(0xFF0B1022), Color(0xFF063D4F), Color(0xFF2B0F3D))
@@ -23,8 +23,8 @@ val GlassBackground = Brush.linearGradient(
 
 // Frosted look made from a translucent fill and a lit edge (no real backdrop blur)
 fun Modifier.glass(): Modifier = clip(GlassShape)
-    .background(Brush.linearGradient(listOf(Color(0x33FFFFFF), Color(0x0DFFFFFF))))
-    .border(1.dp, Brush.linearGradient(listOf(Color(0x80FFFFFF), Color(0x14FFFFFF), Color(0x4000E5FF))), GlassShape)
+    .background(Color(0xB3121A2C))
+    .border(1.dp, Color(0x1FFFFFFF), GlassShape)
 
 fun angleCommands(pkg: String, driver: String): List<String> =
     if (driver == "angle") listOf(

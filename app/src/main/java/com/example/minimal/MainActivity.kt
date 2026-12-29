@@ -64,7 +64,12 @@ data class ShellResult(val command: String, val code: Int, val out: String, val 
 // Blocking: call only from Dispatchers.IO
 object RootShell {
     // Every command goes through here, so the history shows the real outcome
-    fun run(command: String, method: String = "Root", timeoutMs: Long = 30_000): ShellResult {
+    fun run(
+        command: String,
+        method: String = "Root",
+        // Compiling a large game takes far longer than other commands
+        timeoutMs: Long = if (command.startsWith("cmd package compile")) 600_000 else 30_000
+    ): ShellResult {
         val start = System.currentTimeMillis()
         val result = execute(command, method, timeoutMs)
         CommandLog.add(result, method, start, System.currentTimeMillis() - start)
@@ -383,7 +388,7 @@ fun MagicTunerScreen() {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(app.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(app.pkg, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(app.pkg, style = MaterialTheme.typography.bodySmall, color = Color(0xFFAAB4C8), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (app.pkg in tuned) {
                                 Spacer(Modifier.width(8.dp))
@@ -521,9 +526,31 @@ fun MagicTunerScreen() {
                         )
                     }
                 }
+                GameTweaks(app.pkg, (settings.method == "Normal" || rooted == true) && !busy) { commands ->
+                    execute(app, commands) {}
+                }
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GameTweaks(pkg: String, enabled: Boolean, run: (List<String>) -> Unit) {
+    Text("Compile for faster loading (can take minutes)", fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AssistChip(enabled = enabled, label = { Text("Compile") },
+            onClick = { run(listOf("cmd package compile -m speed -f $pkg")) })
+        AssistChip(enabled = enabled, label = { Text("Undo compile") },
+            onClick = { run(listOf("cmd package compile --reset $pkg")) })
+    }
+    Text("Game driver (only on supported phones)", fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AssistChip(enabled = enabled, label = { Text("Use game driver") },
+            onClick = { run(listOf("settings put global updatable_driver_production_opt_in_apps $pkg", "am force-stop $pkg")) })
+        AssistChip(enabled = enabled, label = { Text("System driver") },
+            onClick = { run(listOf("settings delete global updatable_driver_production_opt_in_apps", "am force-stop $pkg")) })
     }
 }
 

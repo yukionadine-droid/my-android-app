@@ -41,6 +41,8 @@ private fun commandName(command: String): String = when {
     command.startsWith("cmd game mode") -> "Set game mode"
     command.startsWith("am kill-all") -> "Close background apps"
     command.startsWith("am force-stop") -> "Restart app"
+    command.startsWith("cmd package compile") -> "Compile app"
+    "updatable_driver" in command -> "Change game driver"
     command.startsWith("setprop") -> "Change UI renderer"
     "angle_gl" in command -> "Change graphics driver"
     "animat" in command && command.startsWith("settings") -> "Change animation speed"

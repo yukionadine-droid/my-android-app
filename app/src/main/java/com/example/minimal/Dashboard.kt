@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 private val Accent = Color(0xFF7FD8FF)
-private val Muted = Color(0xFFB4BED0)
+private val Muted = Color(0xFFC6D0E2)
 private val Edge = Color(0x33FFFFFF)
 private val Night = Color(0xFF04060A)
 
@@ -65,7 +66,8 @@ fun AppRoot() {
             else -> HistoryScreen()
         }
         Row(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)
+                .fillMaxWidth()
                 .shadow(20.dp, RoundedCornerShape(50))
                 .clip(RoundedCornerShape(50)).background(Color(0xE6121A2B))
                 .background(Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x08FFFFFF))))
@@ -76,10 +78,11 @@ fun AppRoot() {
             listOf("Home", "Games", "History").forEachIndexed { i, label ->
                 Text(
                     label,
-                    Modifier.clip(RoundedCornerShape(50))
+                    Modifier.weight(1f).clip(RoundedCornerShape(50))
                         .background(if (tab == i) Accent.copy(alpha = 0.18f) else Color.Transparent)
                         .clickable { tab = i }
-                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                        .padding(vertical = 14.dp),
+                    textAlign = TextAlign.Center,
                     color = if (tab == i) Accent else Muted,
                     fontWeight = FontWeight.Bold
                 )
@@ -97,10 +100,10 @@ private fun Modifier.aurora(): Modifier = drawBehind {
         val r = size.width * radius
         drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), center, r), r, center)
     }
-    glow(Color(0x996A3DFF), 0.05f, 0.08f, 0.9f)
-    glow(Color(0x7700C2FF), 1.0f, 0.38f, 0.85f)
-    glow(Color(0x66FF3D9A), 0.1f, 0.72f, 0.8f)
-    glow(Color(0x5500E5B0), 0.9f, 1.0f, 0.9f)
+    glow(Color(0x666A3DFF), 0.05f, 0.08f, 0.9f)
+    glow(Color(0x4400C2FF), 1.0f, 0.38f, 0.85f)
+    glow(Color(0x2AFF3D9A), 0.1f, 0.72f, 0.8f)
+    glow(Color(0x3300E5B0), 0.9f, 1.0f, 0.9f)
 }
 
 private fun readGhz(file: String): Float? =
@@ -146,7 +149,7 @@ private fun Dashboard() {
     ) {
         Column {
             Text("Magic Tuner", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Text("Real-time Monitoring", color = Accent)
+            Text("${Build.MODEL}  •  Android ${Build.VERSION.RELEASE}", color = Accent)
         }
 
         Row(Modifier.height(210.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -182,16 +185,52 @@ private fun Dashboard() {
             Value(stats.ping?.toString() ?: "--", "ms", 30)
         }
 
-        ExtraCards()
+        CoreCard()
 
-        Column(Modifier.padding(vertical = 8.dp)) {
-            Text("${Build.MANUFACTURER} ${Build.MODEL}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("Android ${Build.VERSION.RELEASE} • ${Build.SUPPORTED_ABIS.firstOrNull()}", color = Muted)
-        }
+        ExtraCards()
     }
 }
 
 private fun Modifier.panel(): Modifier = glass()
+
+// Current and maximum GHz of each core; an offline core has no reading
+private fun readCores(): List<Pair<Float?, Float?>> =
+    (0 until Runtime.getRuntime().availableProcessors()).map { core ->
+        fun read(file: String) = runCatching {
+            File("/sys/devices/system/cpu/cpu$core/cpufreq/$file").readText().trim().toFloat() / 1_000_000f
+        }.getOrNull()
+        read("scaling_cur_freq") to read("cpuinfo_max_freq")
+    }
+
+@Composable
+private fun CoreCard() {
+    var cores by remember { mutableStateOf<List<Pair<Float?, Float?>>>(emptyList()) }
+    var all by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            cores = withContext(Dispatchers.IO) { readCores() }
+            delay(1500)
+        }
+    }
+    Column(Modifier.fillMaxWidth().panel().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("CPU cores", color = Accent, fontWeight = FontWeight.Bold)
+        cores.withIndex().take(if (all) cores.size else 4).chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pair.forEach { (i, core) ->
+                    val (now, max) = core
+                    Column(Modifier.weight(1f)) {
+                        Text("CPU $i  " + (now?.let { "%.2f GHz".format(it) } ?: "--"), fontSize = 12.sp)
+                        LinearProgressIndicator(
+                            progress = { if (now != null && max != null) now / max else 0f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+        if (cores.size > 4) TextButton(onClick = { all = !all }) { Text(if (all) "Show less" else "View all cores") }
+    }
+}
 
 @Composable
 private fun Value(number: String, unit: String, size: Int) {

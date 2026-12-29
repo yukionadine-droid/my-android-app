@@ -166,6 +166,7 @@ private fun restoreCommands(method: String, tuned: Set<String>): List<String> {
     val commands = tuned.map { "cmd game reset $it" } + listOf(
         "settings delete global angle_gl_driver_selection_pkgs",
         "settings delete global angle_gl_driver_selection_values",
+        "settings delete global updatable_driver_production_opt_in_apps",
         "settings put global window_animation_scale 1",
         "settings put global transition_animation_scale 1",
         "settings put global animator_duration_scale 1",
